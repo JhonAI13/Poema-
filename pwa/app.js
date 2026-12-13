@@ -332,27 +332,43 @@
     }
   }
 
-  async function detect(imgData) {
+  let nativeDetector = null;
+  if ("BarcodeDetector" in window) {
+    try { nativeDetector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (_) {}
+  }
+
+  async function detect() {
+    // 1. Tenta leitor nativo do Android/Chrome primeiro (muito superior para QRs densos)
+    if (nativeDetector) {
+      try {
+        const res = await nativeDetector.detect($cvs);
+        if (res.length) return res[0].rawValue;
+      } catch (_) {}
+    }
+    // 2. Fallback: jsQR
     if (typeof window.jsQR === "function") {
+      const imgData = ctx.getImageData(0, 0, $cvs.width, $cvs.height);
       const r = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
       if (r && r.data) return r.data;
-    }
-    if ("BarcodeDetector" in window) {
-      const det = new BarcodeDetector({ formats: ["qr_code"] });
-      const res = await det.detect($cvs);
-      if (res.length) return res[0].rawValue;
     }
     return null;
   }
 
   async function loop() {
     if (!scanning) return;
-    let wait = 180;
+    let wait = 160;
     if ($video.readyState === $video.HAVE_ENOUGH_DATA) {
-      $cvs.width = $video.videoWidth;
-      $cvs.height = $video.videoHeight;
-      ctx.drawImage($video, 0, 0, $cvs.width, $cvs.height);
-      const found = await detect(ctx.getImageData(0, 0, $cvs.width, $cvs.height));
+      // Recorta apenas o quadrado central (65%) para isolar 1 QR code na grade 6x8
+      const vw = $video.videoWidth, vh = $video.videoHeight;
+      const crop = Math.round(Math.min(vw, vh) * 0.65);
+      const sx = Math.round((vw - crop) / 2);
+      const sy = Math.round((vh - crop) / 2);
+      const outSz = Math.min(crop, 900);
+      $cvs.width = outSz;
+      $cvs.height = outSz;
+      ctx.drawImage($video, sx, sy, crop, crop, 0, 0, outSz, outSz);
+
+      const found = await detect();
       if (found) {
         await onQr(found);
         if (!scanning) return;
@@ -377,13 +393,16 @@
       return;
     }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      });
       $video.srcObject = stream;
       await $video.play();
       $video.classList.add("on");
       scanning = true;
       document.getElementById("btn-cam").textContent = "Parar Câmera";
-      $status.textContent = "Aponte para o QR Code...";
+      const engine = nativeDetector ? "Nativo" : (typeof window.jsQR === "function" ? "jsQR" : "Nenhum!");
+      $status.textContent = `Centralize 1 QR na câmera (Motor: ${engine})...`;
       loop();
     } catch (_) {
       $status.textContent = "Erro ao abrir câmera. Use 'Tirar Foto / Imagem'.";
@@ -399,10 +418,10 @@
       $cvs.width = Math.round(img.width * s);
       $cvs.height = Math.round(img.height * s);
       ctx.drawImage(img, 0, 0, $cvs.width, $cvs.height);
-      const found = await detect(ctx.getImageData(0, 0, $cvs.width, $cvs.height));
+      const found = await detect();
       URL.revokeObjectURL(img.src);
       if (found) await onQr(found);
-      else $status.textContent = "Nenhum QR encontrado na foto.";
+      else $status.textContent = "Nenhum QR encontrado na foto. Tente enquadrar só 1 QR de perto.";
     };
     img.src = URL.createObjectURL(f);
     e.target.value = "";
