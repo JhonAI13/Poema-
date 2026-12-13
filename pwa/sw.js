@@ -1,5 +1,15 @@
-const CACHE = "poema2-v5";
-const ASSETS = ["./", "./index.html", "./app.js", "./lib_default.js", "./jsQR.js", "./manifest.json", "./icon.svg"];
+const CACHE = "poema2-v6";
+const ASSETS = [
+  "./",
+  "./index.html",
+  "./app.js",
+  "./lib_default.js",
+  "./zxing_reader.js",
+  "./zxing_reader.wasm",
+  "./jsQR.js",
+  "./manifest.json",
+  "./icon.svg"
+];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(ASSETS.map((u) => c.add(u)))));

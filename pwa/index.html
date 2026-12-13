@@ -20,7 +20,7 @@
     .pill { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
     .ok { background: rgba(52, 211, 153, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
     .err { background: rgba(251, 113, 133, 0.14); color: #fb7185; border: 1px solid rgba(251, 113, 133, 0.35); }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     button, .file-lbl {
       min-height: 46px; padding: 10px 14px; border-radius: 10px; border: 1px solid #2b2b3d;
       background: #14141e; color: #f3f4f8; font-size: 0.92rem; font-weight: 600;
@@ -29,10 +29,28 @@
     .primary { background: #22d3ee; color: #000; border-color: #22d3ee; }
     .sm { min-height: 38px; padding: 6px 10px; font-size: 0.8rem; }
     input[type="file"] { display: none; }
-    video { width: 100%; border-radius: 10px; background: #050508; max-height: 320px; object-fit: cover; display: none; }
-    video.on { display: block; }
-    .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .slot { padding: 7px 4px; border-radius: 7px; text-align: center; font-size: 0.75rem; font-family: monospace; background: #06060a; border: 1px solid #242434; color: #8b8b9e; }
+
+    /* Câmera com Mira Visual */
+    .cam-wrap {
+      position: relative; width: 100%; border-radius: 10px; overflow: hidden;
+      background: #050508; display: none; aspect-ratio: 4 / 3;
+    }
+    .cam-wrap.on { display: block; }
+    video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .reticle {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 60%; aspect-ratio: 1 / 1;
+      border: 2.5px solid #22d3ee; border-radius: 12px;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+      pointer-events: none; transition: width 0.15s ease;
+    }
+    .cam-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .cam-tools[hidden] { display: none; }
+    .zoom-box { flex: 1 1 180px; display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #cbd5e1; }
+    input[type="range"] { flex: 1; accent-color: #22d3ee; min-height: 36px; }
+
+    .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); gap: 6px; }
+    .slot { padding: 7px 4px; border-radius: 7px; text-align: center; font-size: 0.74rem; font-family: monospace; background: #06060a; border: 1px solid #242434; color: #8b8b9e; }
     .slot.done { background: rgba(52, 211, 153, 0.14); border-color: #34d399; color: #34d399; font-weight: 700; }
     .msg { margin: 0; font-size: 0.85rem; color: #9ca3af; }
     .poem { background: #06060a; border: 1px solid #242434; border-left: 3px solid #22d3ee; border-radius: 10px; padding: 14px; font-family: Georgia, serif; font-size: 1.05rem; line-height: 1.6; white-space: pre-wrap; }
@@ -58,7 +76,20 @@
     <section class="box">
       <p class="msg" id="scan-status">Escaneie os QRs da Biblioteca (Págs. 1-2) ou qualquer Poema.</p>
       <div class="slots" id="poem-slots" hidden></div>
-      <video id="cam" playsinline muted></video>
+
+      <div class="cam-wrap" id="cam-wrap">
+        <video id="cam" playsinline muted></video>
+        <div class="reticle" id="reticle"></div>
+      </div>
+
+      <div class="cam-tools" id="cam-tools" hidden>
+        <label class="zoom-box">
+          <span>Zoom: <strong id="zoom-val">1.0x</strong></span>
+          <input id="zoom-range" type="range" min="1.0" max="3.0" step="0.2" value="1.0" />
+        </label>
+        <button id="btn-torch" class="sm" style="flex:0 0 auto;" type="button" hidden>Luz</button>
+      </div>
+
       <canvas id="cvs" hidden></canvas>
       <div class="row">
         <button id="btn-cam" class="primary" type="button">Abrir Câmera</button>
@@ -68,7 +99,7 @@
       <details>
         <summary>Colar código manualmente (opcional)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
-          <textarea id="manual" placeholder="Cole P:..., M... ou L1/8:..."></textarea>
+          <textarea id="manual" placeholder="Cole P:..., M... ou L1/12:..."></textarea>
           <button id="btn-manual" class="sm" type="button">Ler código colado</button>
         </div>
       </details>
@@ -83,6 +114,7 @@
     </section>
   </main>
 
+  <script src="./zxing_reader.js" onerror="console.warn('zxing_reader.js ausente')"></script>
   <script src="./jsQR.js" onerror="console.warn('jsQR ausente')"></script>
   <script src="./lib_default.js"></script>
   <script src="./app.js"></script>

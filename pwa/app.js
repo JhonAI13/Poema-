@@ -1,6 +1,6 @@
 (function () {
-  const LIB_KEY = "poema2_lib_v5";
-  const SRC_KEY = "poema2_src_v5";
+  const LIB_KEY = "poema2_lib_v6";
+  const SRC_KEY = "poema2_src_v6";
   const B45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
   const B45_MAP = Object.fromEntries([...B45].map((c, i) => [c, i]));
 
@@ -9,19 +9,48 @@
   let libTotal = 0;
   let poemParts = { id: null, total: 0, parts: {} };
   let stream = null;
+  let videoTrack = null;
+  let hasHardwareZoom = false;
+  let torchOn = false;
+  let zoomFactor = 1.0;
   let scanning = false;
   let timer = null;
+  let frameTick = 0;
 
   const $badge = document.getElementById("lib-badge");
   const $libInfo = document.getElementById("lib-info");
   const $libSlots = document.getElementById("lib-slots");
   const $poemSlots = document.getElementById("poem-slots");
   const $status = document.getElementById("scan-status");
+  const $camWrap = document.getElementById("cam-wrap");
+  const $reticle = document.getElementById("reticle");
+  const $camTools = document.getElementById("cam-tools");
+  const $zoomRange = document.getElementById("zoom-range");
+  const $zoomVal = document.getElementById("zoom-val");
+  const $btnTorch = document.getElementById("btn-torch");
   const $video = document.getElementById("cam");
   const $cvs = document.getElementById("cvs");
   const ctx = $cvs.getContext("2d", { willReadFrequently: true });
   const $poemSec = document.getElementById("poem-sec");
   const $poemOut = document.getElementById("poem-out");
+
+  // Configura ZXing-WASM para carregar .wasm localmente (100% offline)
+  if (window.ZXingWASM && typeof window.ZXingWASM.prepareZXingModule === "function") {
+    try {
+      window.ZXingWASM.prepareZXingModule({
+        overrides: {
+          locateFile: (path, prefix) => (path.endsWith(".wasm") ? "./zxing_reader.wasm" : prefix + path)
+        }
+      });
+    } catch (e) {
+      console.warn("ZXing prepare:", e);
+    }
+  }
+
+  let nativeDetector = null;
+  if ("BarcodeDetector" in window) {
+    try { nativeDetector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (_) {}
+  }
 
   function b45Decode(str) {
     const out = [];
@@ -263,7 +292,7 @@
 
   async function onQr(raw) {
     const txt = (raw || "").replace(/^[\r\n\t]+|[\r\n\t]+$/g, "");
-    if (!txt) return;
+    if (!txt) return false;
     try {
       if (txt.startsWith("L")) {
         const m = txt.match(/^L(\d+)\/(\d+):(.*)$/);
@@ -271,6 +300,7 @@
         const idx = Number(m[1]), tot = Number(m[2]);
         if (libTotal !== tot) libParts = {};
         libTotal = tot;
+        if (libParts[idx] === txt) return false; // já lido
         libParts[idx] = txt;
         model = null;
         renderUI("");
@@ -281,12 +311,12 @@
           await loadLibChunks(arr, "Escaneada das 2 páginas");
           $status.textContent = "Biblioteca carregada! Agora escaneie qualquer poema.";
         }
-        return;
+        return true;
       }
 
       if (!model) {
         $status.textContent = "Carregue os QR codes da Biblioteca primeiro.";
-        return;
+        return false;
       }
 
       if (txt.startsWith("P:")) {
@@ -297,7 +327,7 @@
         $status.textContent = "Poema lido!";
         renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
         stopCam();
-        return;
+        return true;
       }
 
       if (txt.startsWith("M")) {
@@ -305,6 +335,7 @@
         if (!m) throw new Error("QR multi-parte inválido.");
         const pid = m[1], idx = Number(m[2]), tot = Number(m[3]);
         if (poemParts.id !== pid || poemParts.total !== tot) poemParts = { id: pid, total: tot, parts: {} };
+        if (poemParts.parts[idx]) return false;
         poemParts.parts[idx] = b45Decode(m[4]);
         renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
         const cnt = Object.keys(poemParts.parts).length;
@@ -323,56 +354,112 @@
           renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
           stopCam();
         }
-        return;
+        return true;
       }
 
       $status.textContent = "QR Code não reconhecido.";
     } catch (err) {
       $status.textContent = "Erro: " + err.message;
     }
+    return false;
   }
 
-  let nativeDetector = null;
-  if ("BarcodeDetector" in window) {
-    try { nativeDetector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (_) {}
+  // Filtro de nitidez + auto-contraste para recuperar QRs densos/borrados
+  function enhanceImageData(src) {
+    const w = src.width, h = src.height, s = src.data;
+    const gray = new Uint8Array(w * h);
+    let minG = 255, maxG = 0;
+    for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+      const g = (s[p] * 77 + s[p + 1] * 150 + s[p + 2] * 29) >> 8;
+      gray[i] = g;
+      if (g < minG) minG = g;
+      if (g > maxG) maxG = g;
+    }
+    const range = Math.max(1, maxG - minG);
+    const out = new Uint8ClampedArray(s.length);
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = rowOff + x;
+        let val = (x > 0 && x < w - 1 && y > 0 && y < h - 1)
+          ? (5 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w])
+          : gray[idx];
+        val = ((val - minG) * 255) / range;
+        if (val < 0) val = 0; else if (val > 255) val = 255;
+        const p = idx * 4;
+        out[p] = out[p + 1] = out[p + 2] = val;
+        out[p + 3] = 255;
+      }
+    }
+    return new ImageData(out, w, h);
   }
 
-  async function detect() {
-    // 1. Tenta leitor nativo do Android/Chrome primeiro (muito superior para QRs densos)
+  async function decodeImageWithCascade(imgData, maxSymbols) {
+    const tryZxing = async (data) => {
+      if (!window.ZXingWASM || typeof window.ZXingWASM.readBarcodes !== "function") return [];
+      try {
+        const res = await window.ZXingWASM.readBarcodes(data, {
+          formats: ["QRCode"],
+          tryHarder: true,
+          tryRotate: true,
+          tryInvert: true,
+          maxNumberOfSymbols: maxSymbols
+        });
+        return (res || []).map((r) => r.text).filter(Boolean);
+      } catch (_) {
+        return [];
+      }
+    };
+
+    // Passe 1: ZXing-WASM na imagem normal
+    let hits = await tryZxing(imgData);
+    if (hits.length) return hits;
+
+    // Passe 1b: Nativo Android
     if (nativeDetector) {
       try {
         const res = await nativeDetector.detect($cvs);
-        if (res.length) return res[0].rawValue;
+        if (res && res.length) return res.map((r) => r.rawValue).filter(Boolean);
       } catch (_) {}
     }
-    // 2. Fallback: jsQR
+
+    // Passe 2: Imagem processada (Nitidez + Auto-Contraste) no ZXing-WASM e jsQR
+    const sharp = enhanceImageData(imgData);
+    hits = await tryZxing(sharp);
+    if (hits.length) return hits;
+
     if (typeof window.jsQR === "function") {
-      const imgData = ctx.getImageData(0, 0, $cvs.width, $cvs.height);
-      const r = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
-      if (r && r.data) return r.data;
+      const r1 = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
+      if (r1 && r1.data) return [r1.data];
+      const r2 = window.jsQR(sharp.data, sharp.width, sharp.height, { inversionAttempts: "attemptBoth" });
+      if (r2 && r2.data) return [r2.data];
     }
-    return null;
+    return [];
   }
 
   async function loop() {
     if (!scanning) return;
-    let wait = 160;
+    let wait = 150;
     if ($video.readyState === $video.HAVE_ENOUGH_DATA) {
-      // Recorta apenas o quadrado central (65%) para isolar 1 QR code na grade 6x8
+      frameTick++;
       const vw = $video.videoWidth, vh = $video.videoHeight;
-      const crop = Math.round(Math.min(vw, vh) * 0.65);
+      // Alterna entre mira normal (60%) e fechada (44%) para isolar QRs pequenos na grade 6x8
+      const baseRatio = (frameTick % 3 === 0) ? 0.44 : 0.60;
+      const effRatio = hasHardwareZoom ? baseRatio : (baseRatio / zoomFactor);
+      const crop = Math.max(120, Math.round(Math.min(vw, vh) * effRatio));
       const sx = Math.round((vw - crop) / 2);
       const sy = Math.round((vh - crop) / 2);
-      const outSz = Math.min(crop, 900);
+      const outSz = Math.min(crop, 1080);
+
       $cvs.width = outSz;
       $cvs.height = outSz;
       ctx.drawImage($video, sx, sy, crop, crop, 0, 0, outSz, outSz);
 
-      const found = await detect();
-      if (found) {
-        await onQr(found);
+      const hits = await decodeImageWithCascade(ctx.getImageData(0, 0, outSz, outSz), 1);
+      if (hits.length) {
+        const changed = await onQr(hits[0]);
         if (!scanning) return;
-        wait = 950;
+        if (changed) wait = 700;
       }
     }
     if (scanning) timer = setTimeout(loop, wait);
@@ -382,9 +469,38 @@
     scanning = false;
     if (timer) { clearTimeout(timer); timer = null; }
     if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-    $video.classList.remove("on");
+    videoTrack = null;
+    hasHardwareZoom = false;
+    torchOn = false;
+    $camWrap.classList.remove("on");
+    $camTools.hidden = true;
+    $btnTorch.hidden = true;
     document.getElementById("btn-cam").textContent = "Abrir Câmera";
   }
+
+  $zoomRange.addEventListener("input", async () => {
+    zoomFactor = parseFloat($zoomRange.value);
+    $zoomVal.textContent = zoomFactor.toFixed(1) + "x";
+    if (videoTrack && hasHardwareZoom) {
+      try {
+        await videoTrack.applyConstraints({ advanced: [{ zoom: zoomFactor }] });
+      } catch (_) {}
+    } else {
+      // Espelha zoom digital visualmente na mira/vídeo
+      $video.style.transform = `scale(${zoomFactor})`;
+    }
+  });
+
+  $btnTorch.addEventListener("click", async () => {
+    if (!videoTrack) return;
+    torchOn = !torchOn;
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ torch: torchOn }] });
+      $btnTorch.textContent = torchOn ? "Luz ON" : "Luz";
+    } catch (_) {
+      torchOn = false;
+    }
+  });
 
   document.getElementById("btn-cam").addEventListener("click", async () => {
     if (scanning) { stopCam(); return; }
@@ -394,15 +510,46 @@
     }
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          focusMode: { ideal: "continuous" }
+        }
       });
       $video.srcObject = stream;
+      $video.style.transform = "scale(1)";
       await $video.play();
-      $video.classList.add("on");
+
+      videoTrack = stream.getVideoTracks()[0];
+      hasHardwareZoom = false;
+      zoomFactor = 1.0;
+      $zoomRange.min = "1.0";
+      $zoomRange.max = "3.0";
+      $zoomRange.value = "1.0";
+      $zoomVal.textContent = "1.0x";
+
+      if (videoTrack && typeof videoTrack.getCapabilities === "function") {
+        const caps = videoTrack.getCapabilities();
+        if (caps.zoom) {
+          hasHardwareZoom = true;
+          $zoomRange.min = String(caps.zoom.min || 1);
+          $zoomRange.max = String(Math.min(caps.zoom.max || 3, 4));
+          $zoomRange.step = String(caps.zoom.step || 0.1);
+        }
+        if (caps.torch) {
+          $btnTorch.hidden = false;
+          $btnTorch.textContent = "Luz";
+        }
+      }
+
+      $camWrap.classList.add("on");
+      $camTools.hidden = false;
       scanning = true;
       document.getElementById("btn-cam").textContent = "Parar Câmera";
-      const engine = nativeDetector ? "Nativo" : (typeof window.jsQR === "function" ? "jsQR" : "Nenhum!");
-      $status.textContent = `Centralize 1 QR na câmera (Motor: ${engine})...`;
+
+      const eng = window.ZXingWASM ? "ZXing-WASM" : (nativeDetector ? "Nativo" : "jsQR");
+      $status.textContent = `Enquadre 1 QR na mira azul (Motor: ${eng})...`;
       loop();
     } catch (_) {
       $status.textContent = "Erro ao abrir câmera. Use 'Tirar Foto / Imagem'.";
@@ -414,14 +561,23 @@
     if (!f) return;
     const img = new Image();
     img.onload = async () => {
-      const s = Math.min(1, 2000 / Math.max(img.width, img.height));
+      const s = Math.min(1, 2400 / Math.max(img.width, img.height));
       $cvs.width = Math.round(img.width * s);
       $cvs.height = Math.round(img.height * s);
       ctx.drawImage(img, 0, 0, $cvs.width, $cvs.height);
-      const found = await detect();
+      const hits = await decodeImageWithCascade(ctx.getImageData(0, 0, $cvs.width, $cvs.height), 6);
       URL.revokeObjectURL(img.src);
-      if (found) await onQr(found);
-      else $status.textContent = "Nenhum QR encontrado na foto. Tente enquadrar só 1 QR de perto.";
+      if (hits.length) {
+        let count = 0;
+        for (const h of hits) {
+          if (await onQr(h)) count++;
+        }
+        if (hits.length > 1 && count > 0) {
+          $status.textContent = `${count} códigos lidos da foto!`;
+        }
+      } else {
+        $status.textContent = "Nenhum QR encontrado na foto. Aproxime com boa luz.";
+      }
     };
     img.src = URL.createObjectURL(f);
     e.target.value = "";

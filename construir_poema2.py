@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Poema² — Gerador Único de Livro PDF Ultra-Compacto + Site PWA Simples Offline
-1) Apaga saída antiga ('livro_saida/') e recria 'pwa/' limpo
-2) Lê 'poemas_selecionados.db' (filtrando textos > 10 KB por enquanto)
-3) Gera 'Poema2_Livro.pdf' (Págs 1-2: Biblioteca | Págs 3+: até 48 QRs/página A4)
-4) Sincroniza a Biblioteca exata em 'pwa/lib_default.js'
+Poema² — Gerador Completo (PDF Otimizado + PWA com ZXing-WASM Offline)
+1) Baixa ZXing-C++ WASM + jsQR para 'pwa/' (leitura 100% offline no celular)
+2) Gera 'Poema2_Livro.pdf' (Págs 1-2: 12 QRs da Biblioteca | Págs 3+: grade 6x8 e 2x2 para V12+)
+3) Sincroniza a Biblioteca exata em 'pwa/lib_default.js'
 """
 
 import os
@@ -54,22 +53,23 @@ OLD_HTML_DIR = Path("livro_saida")
 PWA_DIR = Path("pwa")
 
 MAX_POEM_ORIG_BYTES = 10_000   # Separa textos gigantes (>10 KB, ex: Cantos de Camões)
-MAX_LIB_BYTES = 14_500         # Orçamento das 2 primeiras páginas
-NUM_LIB_QRS = 8                # 4 QR codes na Pág. 1 + 4 QR codes na Pág. 2
-MAX_CHUNK_BYTES = 2_150        # Limite seguro por QR V40-M em Base45
-MAX_POEMS_BOOK = None          # Coloque ex: 100 para testar rápido; None = todos
+MAX_LIB_BYTES = 9_500          # Biblioteca enxuta (~V20-L em 12 QRs -> pontinhos grandes!)
+NUM_LIB_QRS = 12               # 6 QRs na Pág. 1 + 6 QRs na Pág. 2 (grade 2x3)
+MAX_CHUNK_BYTES = 2_700        # Limite seguro por QR V40-L em Base45 (2700*1.5 = 4050 < 4296 chars)
+MAX_POEMS_BOOK = None          # Coloque ex: 100 para teste rápido; None = todos
 
-# Layout denso em A4 (6 x 8 = 48 QRs por página!)
+# Layout denso em A4 (6 x 8 = 48 QRs/página para V1..V11; V12+ ganha bloco 2x2)
 GRID_COLS = 6
 GRID_ROWS = 8
-DENSE_QR_VERSION_THRESHOLD = 18  # >= V18 usa bloco 2x2 para continuar legível na impressão
+DENSE_QR_VERSION_THRESHOLD = 12
 
+ZXING_VERSION = "3.1.8"
 B45_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
 B45_MAP = {ch: idx for idx, ch in enumerate(B45_ALPHABET)}
 
 
 # ==============================================================================
-# 2. SITE SIMPLES OFFLINE (PWA)
+# 2. SITE PWA OFFLINE COM ZXING-WASM + MIRA + ZOOM + NITIDEZ
 # ==============================================================================
 PWA_MANIFEST_JSON = r"""{
   "name": "Poema²",
@@ -88,8 +88,18 @@ PWA_ICON_SVG = r"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"
 </svg>
 """
 
-PWA_SW_JS = r"""const CACHE = "poema2-v5";
-const ASSETS = ["./", "./index.html", "./app.js", "./lib_default.js", "./jsQR.js", "./manifest.json", "./icon.svg"];
+PWA_SW_JS = r"""const CACHE = "poema2-v6";
+const ASSETS = [
+  "./",
+  "./index.html",
+  "./app.js",
+  "./lib_default.js",
+  "./zxing_reader.js",
+  "./zxing_reader.wasm",
+  "./jsQR.js",
+  "./manifest.json",
+  "./icon.svg"
+];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => Promise.allSettled(ASSETS.map((u) => c.add(u)))));
@@ -128,7 +138,7 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
     .pill { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
     .ok { background: rgba(52, 211, 153, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
     .err { background: rgba(251, 113, 133, 0.14); color: #fb7185; border: 1px solid rgba(251, 113, 133, 0.35); }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     button, .file-lbl {
       min-height: 46px; padding: 10px 14px; border-radius: 10px; border: 1px solid #2b2b3d;
       background: #14141e; color: #f3f4f8; font-size: 0.92rem; font-weight: 600;
@@ -137,10 +147,28 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
     .primary { background: #22d3ee; color: #000; border-color: #22d3ee; }
     .sm { min-height: 38px; padding: 6px 10px; font-size: 0.8rem; }
     input[type="file"] { display: none; }
-    video { width: 100%; border-radius: 10px; background: #050508; max-height: 320px; object-fit: cover; display: none; }
-    video.on { display: block; }
-    .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .slot { padding: 7px 4px; border-radius: 7px; text-align: center; font-size: 0.75rem; font-family: monospace; background: #06060a; border: 1px solid #242434; color: #8b8b9e; }
+
+    /* Câmera com Mira Visual */
+    .cam-wrap {
+      position: relative; width: 100%; border-radius: 10px; overflow: hidden;
+      background: #050508; display: none; aspect-ratio: 4 / 3;
+    }
+    .cam-wrap.on { display: block; }
+    video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .reticle {
+      position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      width: 60%; aspect-ratio: 1 / 1;
+      border: 2.5px solid #22d3ee; border-radius: 12px;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+      pointer-events: none; transition: width 0.15s ease;
+    }
+    .cam-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .cam-tools[hidden] { display: none; }
+    .zoom-box { flex: 1 1 180px; display: flex; align-items: center; gap: 8px; font-size: 0.84rem; color: #cbd5e1; }
+    input[type="range"] { flex: 1; accent-color: #22d3ee; min-height: 36px; }
+
+    .slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); gap: 6px; }
+    .slot { padding: 7px 4px; border-radius: 7px; text-align: center; font-size: 0.74rem; font-family: monospace; background: #06060a; border: 1px solid #242434; color: #8b8b9e; }
     .slot.done { background: rgba(52, 211, 153, 0.14); border-color: #34d399; color: #34d399; font-weight: 700; }
     .msg { margin: 0; font-size: 0.85rem; color: #9ca3af; }
     .poem { background: #06060a; border: 1px solid #242434; border-left: 3px solid #22d3ee; border-radius: 10px; padding: 14px; font-family: Georgia, serif; font-size: 1.05rem; line-height: 1.6; white-space: pre-wrap; }
@@ -166,7 +194,20 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
     <section class="box">
       <p class="msg" id="scan-status">Escaneie os QRs da Biblioteca (Págs. 1-2) ou qualquer Poema.</p>
       <div class="slots" id="poem-slots" hidden></div>
-      <video id="cam" playsinline muted></video>
+
+      <div class="cam-wrap" id="cam-wrap">
+        <video id="cam" playsinline muted></video>
+        <div class="reticle" id="reticle"></div>
+      </div>
+
+      <div class="cam-tools" id="cam-tools" hidden>
+        <label class="zoom-box">
+          <span>Zoom: <strong id="zoom-val">1.0x</strong></span>
+          <input id="zoom-range" type="range" min="1.0" max="3.0" step="0.2" value="1.0" />
+        </label>
+        <button id="btn-torch" class="sm" style="flex:0 0 auto;" type="button" hidden>Luz</button>
+      </div>
+
       <canvas id="cvs" hidden></canvas>
       <div class="row">
         <button id="btn-cam" class="primary" type="button">Abrir Câmera</button>
@@ -176,7 +217,7 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
       <details>
         <summary>Colar código manualmente (opcional)</summary>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
-          <textarea id="manual" placeholder="Cole P:..., M... ou L1/8:..."></textarea>
+          <textarea id="manual" placeholder="Cole P:..., M... ou L1/12:..."></textarea>
           <button id="btn-manual" class="sm" type="button">Ler código colado</button>
         </div>
       </details>
@@ -191,6 +232,7 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
     </section>
   </main>
 
+  <script src="./zxing_reader.js" onerror="console.warn('zxing_reader.js ausente')"></script>
   <script src="./jsQR.js" onerror="console.warn('jsQR ausente')"></script>
   <script src="./lib_default.js"></script>
   <script src="./app.js"></script>
@@ -200,8 +242,8 @@ PWA_INDEX_HTML = r"""<!DOCTYPE html>
 """
 
 PWA_APP_JS = r"""(function () {
-  const LIB_KEY = "poema2_lib_v5";
-  const SRC_KEY = "poema2_src_v5";
+  const LIB_KEY = "poema2_lib_v6";
+  const SRC_KEY = "poema2_src_v6";
   const B45 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
   const B45_MAP = Object.fromEntries([...B45].map((c, i) => [c, i]));
 
@@ -210,19 +252,48 @@ PWA_APP_JS = r"""(function () {
   let libTotal = 0;
   let poemParts = { id: null, total: 0, parts: {} };
   let stream = null;
+  let videoTrack = null;
+  let hasHardwareZoom = false;
+  let torchOn = false;
+  let zoomFactor = 1.0;
   let scanning = false;
   let timer = null;
+  let frameTick = 0;
 
   const $badge = document.getElementById("lib-badge");
   const $libInfo = document.getElementById("lib-info");
   const $libSlots = document.getElementById("lib-slots");
   const $poemSlots = document.getElementById("poem-slots");
   const $status = document.getElementById("scan-status");
+  const $camWrap = document.getElementById("cam-wrap");
+  const $reticle = document.getElementById("reticle");
+  const $camTools = document.getElementById("cam-tools");
+  const $zoomRange = document.getElementById("zoom-range");
+  const $zoomVal = document.getElementById("zoom-val");
+  const $btnTorch = document.getElementById("btn-torch");
   const $video = document.getElementById("cam");
   const $cvs = document.getElementById("cvs");
   const ctx = $cvs.getContext("2d", { willReadFrequently: true });
   const $poemSec = document.getElementById("poem-sec");
   const $poemOut = document.getElementById("poem-out");
+
+  // Configura ZXing-WASM para carregar .wasm localmente (100% offline)
+  if (window.ZXingWASM && typeof window.ZXingWASM.prepareZXingModule === "function") {
+    try {
+      window.ZXingWASM.prepareZXingModule({
+        overrides: {
+          locateFile: (path, prefix) => (path.endsWith(".wasm") ? "./zxing_reader.wasm" : prefix + path)
+        }
+      });
+    } catch (e) {
+      console.warn("ZXing prepare:", e);
+    }
+  }
+
+  let nativeDetector = null;
+  if ("BarcodeDetector" in window) {
+    try { nativeDetector = new BarcodeDetector({ formats: ["qr_code"] }); } catch (_) {}
+  }
 
   function b45Decode(str) {
     const out = [];
@@ -464,7 +535,7 @@ PWA_APP_JS = r"""(function () {
 
   async function onQr(raw) {
     const txt = (raw || "").replace(/^[\r\n\t]+|[\r\n\t]+$/g, "");
-    if (!txt) return;
+    if (!txt) return false;
     try {
       if (txt.startsWith("L")) {
         const m = txt.match(/^L(\d+)\/(\d+):(.*)$/);
@@ -472,6 +543,7 @@ PWA_APP_JS = r"""(function () {
         const idx = Number(m[1]), tot = Number(m[2]);
         if (libTotal !== tot) libParts = {};
         libTotal = tot;
+        if (libParts[idx] === txt) return false; // já lido
         libParts[idx] = txt;
         model = null;
         renderUI("");
@@ -482,12 +554,12 @@ PWA_APP_JS = r"""(function () {
           await loadLibChunks(arr, "Escaneada das 2 páginas");
           $status.textContent = "Biblioteca carregada! Agora escaneie qualquer poema.";
         }
-        return;
+        return true;
       }
 
       if (!model) {
         $status.textContent = "Carregue os QR codes da Biblioteca primeiro.";
-        return;
+        return false;
       }
 
       if (txt.startsWith("P:")) {
@@ -498,7 +570,7 @@ PWA_APP_JS = r"""(function () {
         $status.textContent = "Poema lido!";
         renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
         stopCam();
-        return;
+        return true;
       }
 
       if (txt.startsWith("M")) {
@@ -506,6 +578,7 @@ PWA_APP_JS = r"""(function () {
         if (!m) throw new Error("QR multi-parte inválido.");
         const pid = m[1], idx = Number(m[2]), tot = Number(m[3]);
         if (poemParts.id !== pid || poemParts.total !== tot) poemParts = { id: pid, total: tot, parts: {} };
+        if (poemParts.parts[idx]) return false;
         poemParts.parts[idx] = b45Decode(m[4]);
         renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
         const cnt = Object.keys(poemParts.parts).length;
@@ -524,40 +597,112 @@ PWA_APP_JS = r"""(function () {
           renderUI(localStorage.getItem(SRC_KEY) || "Pronta");
           stopCam();
         }
-        return;
+        return true;
       }
 
       $status.textContent = "QR Code não reconhecido.";
     } catch (err) {
       $status.textContent = "Erro: " + err.message;
     }
+    return false;
   }
 
-  async function detect(imgData) {
+  // Filtro de nitidez + auto-contraste para recuperar QRs densos/borrados
+  function enhanceImageData(src) {
+    const w = src.width, h = src.height, s = src.data;
+    const gray = new Uint8Array(w * h);
+    let minG = 255, maxG = 0;
+    for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+      const g = (s[p] * 77 + s[p + 1] * 150 + s[p + 2] * 29) >> 8;
+      gray[i] = g;
+      if (g < minG) minG = g;
+      if (g > maxG) maxG = g;
+    }
+    const range = Math.max(1, maxG - minG);
+    const out = new Uint8ClampedArray(s.length);
+    for (let y = 0; y < h; y++) {
+      const rowOff = y * w;
+      for (let x = 0; x < w; x++) {
+        const idx = rowOff + x;
+        let val = (x > 0 && x < w - 1 && y > 0 && y < h - 1)
+          ? (5 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - w] - gray[idx + w])
+          : gray[idx];
+        val = ((val - minG) * 255) / range;
+        if (val < 0) val = 0; else if (val > 255) val = 255;
+        const p = idx * 4;
+        out[p] = out[p + 1] = out[p + 2] = val;
+        out[p + 3] = 255;
+      }
+    }
+    return new ImageData(out, w, h);
+  }
+
+  async function decodeImageWithCascade(imgData, maxSymbols) {
+    const tryZxing = async (data) => {
+      if (!window.ZXingWASM || typeof window.ZXingWASM.readBarcodes !== "function") return [];
+      try {
+        const res = await window.ZXingWASM.readBarcodes(data, {
+          formats: ["QRCode"],
+          tryHarder: true,
+          tryRotate: true,
+          tryInvert: true,
+          maxNumberOfSymbols: maxSymbols
+        });
+        return (res || []).map((r) => r.text).filter(Boolean);
+      } catch (_) {
+        return [];
+      }
+    };
+
+    // Passe 1: ZXing-WASM na imagem normal
+    let hits = await tryZxing(imgData);
+    if (hits.length) return hits;
+
+    // Passe 1b: Nativo Android
+    if (nativeDetector) {
+      try {
+        const res = await nativeDetector.detect($cvs);
+        if (res && res.length) return res.map((r) => r.rawValue).filter(Boolean);
+      } catch (_) {}
+    }
+
+    // Passe 2: Imagem processada (Nitidez + Auto-Contraste) no ZXing-WASM e jsQR
+    const sharp = enhanceImageData(imgData);
+    hits = await tryZxing(sharp);
+    if (hits.length) return hits;
+
     if (typeof window.jsQR === "function") {
-      const r = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
-      if (r && r.data) return r.data;
+      const r1 = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: "attemptBoth" });
+      if (r1 && r1.data) return [r1.data];
+      const r2 = window.jsQR(sharp.data, sharp.width, sharp.height, { inversionAttempts: "attemptBoth" });
+      if (r2 && r2.data) return [r2.data];
     }
-    if ("BarcodeDetector" in window) {
-      const det = new BarcodeDetector({ formats: ["qr_code"] });
-      const res = await det.detect($cvs);
-      if (res.length) return res[0].rawValue;
-    }
-    return null;
+    return [];
   }
 
   async function loop() {
     if (!scanning) return;
-    let wait = 180;
+    let wait = 150;
     if ($video.readyState === $video.HAVE_ENOUGH_DATA) {
-      $cvs.width = $video.videoWidth;
-      $cvs.height = $video.videoHeight;
-      ctx.drawImage($video, 0, 0, $cvs.width, $cvs.height);
-      const found = await detect(ctx.getImageData(0, 0, $cvs.width, $cvs.height));
-      if (found) {
-        await onQr(found);
+      frameTick++;
+      const vw = $video.videoWidth, vh = $video.videoHeight;
+      // Alterna entre mira normal (60%) e fechada (44%) para isolar QRs pequenos na grade 6x8
+      const baseRatio = (frameTick % 3 === 0) ? 0.44 : 0.60;
+      const effRatio = hasHardwareZoom ? baseRatio : (baseRatio / zoomFactor);
+      const crop = Math.max(120, Math.round(Math.min(vw, vh) * effRatio));
+      const sx = Math.round((vw - crop) / 2);
+      const sy = Math.round((vh - crop) / 2);
+      const outSz = Math.min(crop, 1080);
+
+      $cvs.width = outSz;
+      $cvs.height = outSz;
+      ctx.drawImage($video, sx, sy, crop, crop, 0, 0, outSz, outSz);
+
+      const hits = await decodeImageWithCascade(ctx.getImageData(0, 0, outSz, outSz), 1);
+      if (hits.length) {
+        const changed = await onQr(hits[0]);
         if (!scanning) return;
-        wait = 950;
+        if (changed) wait = 700;
       }
     }
     if (scanning) timer = setTimeout(loop, wait);
@@ -567,9 +712,38 @@ PWA_APP_JS = r"""(function () {
     scanning = false;
     if (timer) { clearTimeout(timer); timer = null; }
     if (stream) { stream.getTracks().forEach((t) => t.stop()); stream = null; }
-    $video.classList.remove("on");
+    videoTrack = null;
+    hasHardwareZoom = false;
+    torchOn = false;
+    $camWrap.classList.remove("on");
+    $camTools.hidden = true;
+    $btnTorch.hidden = true;
     document.getElementById("btn-cam").textContent = "Abrir Câmera";
   }
+
+  $zoomRange.addEventListener("input", async () => {
+    zoomFactor = parseFloat($zoomRange.value);
+    $zoomVal.textContent = zoomFactor.toFixed(1) + "x";
+    if (videoTrack && hasHardwareZoom) {
+      try {
+        await videoTrack.applyConstraints({ advanced: [{ zoom: zoomFactor }] });
+      } catch (_) {}
+    } else {
+      // Espelha zoom digital visualmente na mira/vídeo
+      $video.style.transform = `scale(${zoomFactor})`;
+    }
+  });
+
+  $btnTorch.addEventListener("click", async () => {
+    if (!videoTrack) return;
+    torchOn = !torchOn;
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ torch: torchOn }] });
+      $btnTorch.textContent = torchOn ? "Luz ON" : "Luz";
+    } catch (_) {
+      torchOn = false;
+    }
+  });
 
   document.getElementById("btn-cam").addEventListener("click", async () => {
     if (scanning) { stopCam(); return; }
@@ -578,13 +752,47 @@ PWA_APP_JS = r"""(function () {
       return;
     }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+          focusMode: { ideal: "continuous" }
+        }
+      });
       $video.srcObject = stream;
+      $video.style.transform = "scale(1)";
       await $video.play();
-      $video.classList.add("on");
+
+      videoTrack = stream.getVideoTracks()[0];
+      hasHardwareZoom = false;
+      zoomFactor = 1.0;
+      $zoomRange.min = "1.0";
+      $zoomRange.max = "3.0";
+      $zoomRange.value = "1.0";
+      $zoomVal.textContent = "1.0x";
+
+      if (videoTrack && typeof videoTrack.getCapabilities === "function") {
+        const caps = videoTrack.getCapabilities();
+        if (caps.zoom) {
+          hasHardwareZoom = true;
+          $zoomRange.min = String(caps.zoom.min || 1);
+          $zoomRange.max = String(Math.min(caps.zoom.max || 3, 4));
+          $zoomRange.step = String(caps.zoom.step || 0.1);
+        }
+        if (caps.torch) {
+          $btnTorch.hidden = false;
+          $btnTorch.textContent = "Luz";
+        }
+      }
+
+      $camWrap.classList.add("on");
+      $camTools.hidden = false;
       scanning = true;
       document.getElementById("btn-cam").textContent = "Parar Câmera";
-      $status.textContent = "Aponte para o QR Code...";
+
+      const eng = window.ZXingWASM ? "ZXing-WASM" : (nativeDetector ? "Nativo" : "jsQR");
+      $status.textContent = `Enquadre 1 QR na mira azul (Motor: ${eng})...`;
       loop();
     } catch (_) {
       $status.textContent = "Erro ao abrir câmera. Use 'Tirar Foto / Imagem'.";
@@ -596,14 +804,23 @@ PWA_APP_JS = r"""(function () {
     if (!f) return;
     const img = new Image();
     img.onload = async () => {
-      const s = Math.min(1, 2000 / Math.max(img.width, img.height));
+      const s = Math.min(1, 2400 / Math.max(img.width, img.height));
       $cvs.width = Math.round(img.width * s);
       $cvs.height = Math.round(img.height * s);
       ctx.drawImage(img, 0, 0, $cvs.width, $cvs.height);
-      const found = await detect(ctx.getImageData(0, 0, $cvs.width, $cvs.height));
+      const hits = await decodeImageWithCascade(ctx.getImageData(0, 0, $cvs.width, $cvs.height), 6);
       URL.revokeObjectURL(img.src);
-      if (found) await onQr(found);
-      else $status.textContent = "Nenhum QR encontrado na foto.";
+      if (hits.length) {
+        let count = 0;
+        for (const h of hits) {
+          if (await onQr(h)) count++;
+        }
+        if (hits.length > 1 && count > 0) {
+          $status.textContent = `${count} códigos lidos da foto!`;
+        }
+      } else {
+        $status.textContent = "Nenhum QR encontrado na foto. Aproxime com boa luz.";
+      }
     };
     img.src = URL.createObjectURL(f);
     e.target.value = "";
@@ -749,7 +966,7 @@ def carregar_banco(db_path: str):
 
 
 # ==============================================================================
-# 4. REGRAS REVERSÍVEIS DO PORTUGUÊS (100% IGUAIS AO JS)
+# 4. REGRAS REVERSÍVEIS DO PORTUGUÊS
 # ==============================================================================
 def _is_foldable_alpha(ch: str) -> bool:
     if len(ch) != 1:
@@ -1005,7 +1222,7 @@ def build_shared_library(pre_texts, max_lib_bytes: int):
         reverse=True,
     )
 
-    for dict_size in (4500, 4000, 3500, 3000, 2500, 2000, 1500, 1000):
+    for dict_size in (2800, 2400, 2000, 1600, 1200, 900):
         dict_tokens = [tok for _, tok in candidates[:dict_size]]
         sym_lz = 256 + len(dict_tokens)
 
@@ -1052,7 +1269,7 @@ def build_shared_library(pre_texts, max_lib_bytes: int):
         comp = zlib.compressobj(level=9, wbits=-15)
         lib_blob = comp.compress(bytes(raw)) + comp.flush()
 
-        if len(lib_blob) <= max_lib_bytes or dict_size == 1000:
+        if len(lib_blob) <= max_lib_bytes or dict_size == 900:
             sorted_syms = sorted(lengths.items(), key=lambda x: (x[1], x[0]))
             huff_enc, code, prev_len = {}, 0, 0
             for sym, ln in sorted_syms:
@@ -1175,7 +1392,7 @@ def decode_poem_with_model(model, poem_payload: bytes) -> str:
 
 
 # ==============================================================================
-# 6. GERADOR DO PDF COMPACTO EM A4 (VETOR PURO REPORTLAB + SEGNO.MAKE_QR)
+# 6. GERADOR DO PDF COMPACTO EM A4 (12 QRs NA BIBLIOTECA + POEMAS EM 6x8 / 2x2)
 # ==============================================================================
 def configurar_fonte_pdf():
     candidatos = [
@@ -1194,9 +1411,7 @@ def configurar_fonte_pdf():
 
 
 def limpar_texto_fonte(txt: str, is_ttf: bool) -> str:
-    if is_ttf:
-        return txt
-    return txt.encode("cp1252", errors="replace").decode("cp1252")
+    return txt if is_ttf else txt.encode("cp1252", errors="replace").decode("cp1252")
 
 
 def fit_text(text: str, font_name: str, font_size: float, max_width: float) -> str:
@@ -1235,63 +1450,70 @@ def draw_qr_vector(c, qr_obj, x_pt: float, y_pt: float, size_pt: float):
 
 def gerar_pdf_livro(pdf_path: Path, lib_chunks_str: list, poem_qrs: list):
     font_name, is_ttf = configurar_fonte_pdf()
-    page_w, page_h = A4  # 210mm x 297mm
+    page_w, page_h = A4
     c = canvas.Canvas(str(pdf_path), pagesize=A4, pageCompression=1)
     c.setTitle("Poema² — Livro em QR Codes")
 
-    # ---- PÁGINAS 1 e 2: BIBLIOTECA (4 QRs grandes por página) ----
+    # ---- PÁGINAS 1 e 2: BIBLIOTECA (6 QRs por página = grade 2x3) ----
+    per_page = NUM_LIB_QRS // 2
     for page_idx in range(2):
         c.setFont(font_name, 8)
         c.setFillColorRGB(0.25, 0.25, 0.25)
         c.drawCentredString(
             page_w / 2,
-            page_h - 10 * mm,
+            page_h - 9 * mm,
             f"Poema² — Biblioteca ({page_idx + 1}/2) · Escaneie os {NUM_LIB_QRS} códigos no site",
         )
 
-        slice_qrs = lib_chunks_str[page_idx * 4:(page_idx + 1) * 4]
-        margin_x = 14 * mm
-        margin_y = 14 * mm
+        slice_qrs = lib_chunks_str[page_idx * per_page:(page_idx + 1) * per_page]
+        margin_x = 12 * mm
+        margin_top = 13 * mm
+        margin_bottom = 8 * mm
         cell_w = (page_w - 2 * margin_x) / 2
-        cell_h = (page_h - 2 * margin_y - 6 * mm) / 2
+        cell_h = (page_h - margin_top - margin_bottom) / 3
 
         for local_i, qstr in enumerate(slice_qrs):
-            global_i = page_idx * 4 + local_i + 1
+            global_i = page_idx * per_page + local_i + 1
             col = local_i % 2
             row = local_i // 2
             box_x = margin_x + col * cell_w
-            box_top = page_h - margin_y - 6 * mm - row * cell_h
+            box_top = page_h - margin_top - row * cell_h
 
-            c.setFont(font_name, 8.5)
+            c.setFont(font_name, 7.8)
             c.setFillColorRGB(0, 0, 0)
-            c.drawCentredString(box_x + cell_w / 2, box_top - 4 * mm, f"Biblioteca {global_i}/{NUM_LIB_QRS}")
+            c.drawCentredString(box_x + cell_w / 2, box_top - 3.8 * mm, f"Biblioteca {global_i}/{NUM_LIB_QRS}")
 
-            # make_qr garante QR padrão (nunca Micro QR)
-            qr_obj = segno.make_qr(qstr, error="m", mode="alphanumeric")
-            qr_size = min(cell_w - 10 * mm, cell_h - 12 * mm)
+            qr_obj = segno.make_qr(qstr, error="l", mode="alphanumeric")
+            qr_size = min(cell_w - 10 * mm, cell_h - 10 * mm)
             qr_x = box_x + (cell_w - qr_size) / 2
-            qr_y = box_top - 7 * mm - qr_size
+            qr_y = box_top - 6.0 * mm - qr_size
             draw_qr_vector(c, qr_obj, qr_x, qr_y, qr_size)
 
         c.showPage()
 
-    # ---- PÁGINAS 3+: POEMAS EM GRADE ULTRA-DENSA (6x8 = 48 QRs/página) ----
+    # ---- PÁGINAS 3+: POEMAS EM GRADE 6x8 (V1..V11 = 1x1 | V12+ = 2x2) ----
     margin_x = 6 * mm
     margin_y = 7 * mm
     cell_w = (page_w - 2 * margin_x) / GRID_COLS
     cell_h = (page_h - 2 * margin_y) / GRID_ROWS
 
     items_to_draw = []
+    count_small, count_large = 0, 0
     for item in poem_qrs:
         total_parts = len(item["qrs"])
         base_title = limpar_texto_fonte(f"{item['pid']}. {item['titulo']}", is_ttf)
         for p_idx, qstr in enumerate(item["qrs"], 1):
             label = base_title if total_parts == 1 else f"{base_title} [{p_idx}/{total_parts}]"
-            # make_qr força versão numérica 1..40 (sem Micro QR 'M3'/'M4')
-            qr_obj = segno.make_qr(qstr, error="m", mode="alphanumeric")
+            qr_obj = segno.make_qr(qstr, error="l", mode="alphanumeric")
             ver = qr_obj.version
             span = 2 if (isinstance(ver, int) and ver >= DENSE_QR_VERSION_THRESHOLD) else 1
+            if span == 1:
+                count_small += 1
+            else:
+                count_large += 1
             items_to_draw.append((label, qr_obj, span))
+
+    print(f"  Distribuição no PDF -> 1x1 (30mm): {count_small:,} QRs | 2x2 (63mm): {count_large:,} QRs")
 
     occ = [[False] * GRID_COLS for _ in range(GRID_ROWS)]
     poem_pages = 1 if items_to_draw else 0
@@ -1343,58 +1565,79 @@ def gerar_pdf_livro(pdf_path: Path, lib_chunks_str: list, poem_qrs: list):
     return 2 + poem_pages
 
 
-def baixar_jsqr_offline(pwa_dir: Path):
-    target = pwa_dir / "jsQR.js"
-    if target.exists() and target.stat().st_size > 50_000:
+def baixar_arquivo(urls: list, dest: Path, min_bytes: int):
+    if dest.exists() and dest.stat().st_size >= min_bytes:
         return True
-    urls = [
-        "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js",
-        "https://unpkg.com/jsqr@1.4.0/dist/jsQR.js",
-    ]
     for url in urls:
         try:
-            print(f"  Baixando jsQR.js offline ({url})...")
+            print(f"  Baixando {dest.name} ({url})...")
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=25) as resp:
                 data = resp.read()
-            if len(data) > 50_000:
-                target.write_bytes(data)
-                print("  -> jsQR.js salvo!")
+            if len(data) >= min_bytes:
+                dest.write_bytes(data)
+                print(f"  -> {dest.name} salvo ({len(data)//1024} KB)!")
                 return True
         except Exception as e:
-            print(f"  [Aviso] Falha ao baixar de {url}: {e}")
+            print(f"  [Aviso] Falha em {url}: {e}")
     return False
+
+
+def baixar_leitores_offline(pwa_dir: Path):
+    baixar_arquivo(
+        [
+            f"https://cdn.jsdelivr.net/npm/zxing-wasm@{ZXING_VERSION}/dist/iife/reader/index.js",
+            f"https://unpkg.com/zxing-wasm@{ZXING_VERSION}/dist/iife/reader/index.js",
+        ],
+        pwa_dir / "zxing_reader.js",
+        20_000,
+    )
+    baixar_arquivo(
+        [
+            f"https://cdn.jsdelivr.net/npm/zxing-wasm@{ZXING_VERSION}/dist/reader/zxing_reader.wasm",
+            f"https://unpkg.com/zxing-wasm@{ZXING_VERSION}/dist/reader/zxing_reader.wasm",
+        ],
+        pwa_dir / "zxing_reader.wasm",
+        300_000,
+    )
+    baixar_arquivo(
+        [
+            "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js",
+            "https://unpkg.com/jsqr@1.4.0/dist/jsQR.js",
+        ],
+        pwa_dir / "jsQR.js",
+        50_000,
+    )
 
 
 def main():
     t0 = time.perf_counter()
     print("=" * 78)
-    print("  POEMA² — GERADOR DE LIVRO PDF COMPACTO + SITE PWA SIMPLES")
+    print("  POEMA² — PDF LEGÍVEL + PWA OFFLINE COM ZXING-WASM & NITIDEZ")
     print("=" * 78)
 
     if OLD_HTML_DIR.exists():
-        print(f"[Limpeza] Removendo pasta antiga '{OLD_HTML_DIR}/'...")
         shutil.rmtree(OLD_HTML_DIR, ignore_errors=True)
 
     PWA_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("[1/6] Gerando site simples offline em 'pwa/'...")
+    print("[1/6] Gerando site PWA atualizado em 'pwa/'...")
     (PWA_DIR / "index.html").write_text(PWA_INDEX_HTML, encoding="utf-8")
     (PWA_DIR / "app.js").write_text(PWA_APP_JS, encoding="utf-8")
     (PWA_DIR / "manifest.json").write_text(PWA_MANIFEST_JSON, encoding="utf-8")
     (PWA_DIR / "sw.js").write_text(PWA_SW_JS, encoding="utf-8")
     (PWA_DIR / "icon.svg").write_text(PWA_ICON_SVG, encoding="utf-8")
-    baixar_jsqr_offline(PWA_DIR)
+    baixar_leitores_offline(PWA_DIR)
 
     print(f"[2/6] Lendo '{DB_PATH}'...")
     poemas, ignorados = carregar_banco(DB_PATH)
     print(f"  -> Poemas selecionados : {len(poemas):,}")
     print(f"  -> Textos > {MAX_POEM_ORIG_BYTES//1000}KB sep. : {ignorados}")
 
-    print("[3/6] Comprimindo e montando Biblioteca compartilhada...")
+    print("[3/6] Comprimindo e montando Biblioteca compartilhada enxuta...")
     pre_texts = [preprocess_forward(p["texto"]) for p in poemas]
     lib_blob, chars, dict_tokens, sym_lz, huff_enc, tok_poems = build_shared_library(pre_texts, MAX_LIB_BYTES)
-    print(f"  -> Biblioteca pronta: {len(lib_blob):,} B ({len(dict_tokens)} blocos BPE)")
+    print(f"  -> Biblioteca pronta: {len(lib_blob):,} B ({len(dict_tokens)} blocos BPE) -> {len(lib_blob)//NUM_LIB_QRS} B por QR!")
 
     print("[4/6] Auditando 100% dos poemas via Base45 + Biblioteca serializada...")
     audit_model = parse_lib_blob_for_audit(lib_blob)
@@ -1439,17 +1682,19 @@ def main():
         encoding="utf-8",
     )
 
-    print(f"[6/6] Gerando livro único em PDF '{PDF_PATH}' ({GRID_COLS}x{GRID_ROWS} = {GRID_COLS*GRID_ROWS} QRs/página)...")
+    print(f"[6/6] Gerando PDF '{PDF_PATH}' (Págs 1-2: {NUM_LIB_QRS} QRs | Págs 3+: 6x8 / 2x2)...")
     total_pages = gerar_pdf_livro(PDF_PATH, lib_chunks_str, poem_qrs)
     pdf_mb = PDF_PATH.stat().st_size / (1024 * 1024)
 
     print("\n" + "=" * 78)
     print(f"  CONCLUÍDO em {time.perf_counter() - t0:.1f}s!")
     print("=" * 78)
-    print(f"  Livro PDF único : {PDF_PATH.resolve()} ({total_pages} páginas | {pdf_mb:.1f} MB)")
-    print(f"  Site PWA simples: {PWA_DIR.resolve() / 'index.html'}")
-    print("\n  Para testar o site no PC agora:")
-    print("    python -m http.server 8000 --directory pwa")
+    print(f"  Livro PDF : {PDF_PATH.resolve()} ({total_pages} páginas | {pdf_mb:.1f} MB)")
+    print(f"  PWA Pasta : {PWA_DIR.resolve()}")
+    print("\n  Próximo passo para atualizar no celular:")
+    print("    git add pwa/ construir_poema2.py")
+    print('    git commit -m "Leitor ZXing WASM + PDF mais legivel"')
+    print("    git push")
 
 
 if __name__ == "__main__":
