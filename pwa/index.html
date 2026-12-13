@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
+  <title>Poema²</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; background: #000; color: #f3f4f8;
+      font-family: system-ui, -apple-system, sans-serif; max-width: 100%; overflow-x: hidden;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+    .box { background: #0c0c12; border: 1px solid #242434; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    h1 { margin: 0; font-size: 1.25rem; }
+    .pill { font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; }
+    .ok { background: rgba(52, 211, 153, 0.14); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
+    .err { background: rgba(251, 113, 133, 0.14); color: #fb7185; border: 1px solid rgba(251, 113, 133, 0.35); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button, .file-lbl {
+      min-height: 46px; padding: 10px 14px; border-radius: 10px; border: 1px solid #2b2b3d;
+      background: #14141e; color: #f3f4f8; font-size: 0.92rem; font-weight: 600;
+      cursor: pointer; flex: 1 1 130px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .primary { background: #22d3ee; color: #000; border-color: #22d3ee; }
+    .sm { min-height: 38px; padding: 6px 10px; font-size: 0.8rem; }
+    input[type="file"] { display: none; }
+    video { width: 100%; border-radius: 10px; background: #050508; max-height: 320px; object-fit: cover; display: none; }
+    video.on { display: block; }
+    .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .slot { padding: 7px 4px; border-radius: 7px; text-align: center; font-size: 0.75rem; font-family: monospace; background: #06060a; border: 1px solid #242434; color: #8b8b9e; }
+    .slot.done { background: rgba(52, 211, 153, 0.14); border-color: #34d399; color: #34d399; font-weight: 700; }
+    .msg { margin: 0; font-size: 0.85rem; color: #9ca3af; }
+    .poem { background: #06060a; border: 1px solid #242434; border-left: 3px solid #22d3ee; border-radius: 10px; padding: 14px; font-family: Georgia, serif; font-size: 1.05rem; line-height: 1.6; white-space: pre-wrap; }
+    textarea { width: 100%; min-height: 70px; background: #06060a; color: #fff; border: 1px solid #242434; border-radius: 8px; padding: 8px; font-family: monospace; font-size: 0.8rem; }
+    details summary { min-height: 40px; display: flex; align-items: center; cursor: pointer; color: #9ca3af; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="box">
+      <div class="top">
+        <h1>Poema²</h1>
+        <span id="lib-badge" class="pill err">...</span>
+      </div>
+      <p class="msg" id="lib-info"></p>
+      <div class="slots" id="lib-slots" hidden></div>
+      <div class="row">
+        <button id="btn-clear" class="sm" type="button">Apagar Biblioteca</button>
+        <button id="btn-restore" class="sm" type="button">Restaurar Padrão</button>
+      </div>
+    </section>
+
+    <section class="box">
+      <p class="msg" id="scan-status">Escaneie os QRs da Biblioteca (Págs. 1-2) ou qualquer Poema.</p>
+      <div class="slots" id="poem-slots" hidden></div>
+      <video id="cam" playsinline muted></video>
+      <canvas id="cvs" hidden></canvas>
+      <div class="row">
+        <button id="btn-cam" class="primary" type="button">Abrir Câmera</button>
+        <label class="file-lbl primary" for="file-qr">Tirar Foto / Imagem</label>
+        <input id="file-qr" type="file" accept="image/*" capture="environment" />
+      </div>
+      <details>
+        <summary>Colar código manualmente (opcional)</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+          <textarea id="manual" placeholder="Cole P:..., M... ou L1/8:..."></textarea>
+          <button id="btn-manual" class="sm" type="button">Ler código colado</button>
+        </div>
+      </details>
+    </section>
+
+    <section class="box" id="poem-sec" hidden>
+      <div class="top">
+        <strong>Poema</strong>
+        <button id="btn-copy" class="sm" style="flex:0 0 auto;" type="button">Copiar</button>
+      </div>
+      <div class="poem" id="poem-out"></div>
+    </section>
+  </main>
+
+  <script src="./jsQR.js" onerror="console.warn('jsQR ausente')"></script>
+  <script src="./lib_default.js"></script>
+  <script src="./app.js"></script>
+  <script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});</script>
+</body>
+</html>
