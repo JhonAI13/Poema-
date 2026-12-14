@@ -182,7 +182,6 @@ cython_debug/
 
 .venv/
 *.db
-*.pdf
 corpora_brutos/
 corpora_prontos_txt/
 *.log
